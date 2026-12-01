@@ -1,5 +1,6 @@
 (() => {
   const it = {
+    'Download CV':'Scarica il CV',
     'Skip to content':'Vai al contenuto', 'Work':'Progetti', 'About':'Profilo',
     'Software engineer · Open source':'Ingegnere software · Open source',
     'Behind the code.':'Dietro al codice.', 'A curious mind.':'Una mente curiosa.',
@@ -98,7 +99,10 @@
     const lead = source.match(/^\s*/)?.[0] || '', tail = source.match(/\s*$/)?.[0] || '';
     node.nodeValue = locale === 'it' ? lead + it[key] + tail : source;
   }
+  const resume = document.querySelector('#resume-download');
+
   function apply(locale) {
+    resume.href = locale === 'it' ? 'resume/giuseppe-casillo-it.pdf' : 'resume/giuseppe-casillo-en.pdf';
     document.documentElement.lang = locale;
     button.textContent = locale === 'it' ? 'EN' : 'IT';
     button.setAttribute('aria-label', locale === 'it' ? 'Switch to English' : 'Passa all’italiano');
