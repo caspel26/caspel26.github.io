@@ -14,7 +14,19 @@ for (const path of tracked.filter(path => /^(?:assets\/|resume\/(?:en\.html|it\.
   await cp(path, resolve(site, path));
 }
 
-const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.pdf': 'application/pdf', '.svg': 'image/svg+xml' };
+const fonts = ['inter', 'jetbrains-mono'];
+for (const font of fonts) {
+  const packageDir = 'node_modules/@fontsource-variable/' + font;
+  await cp(packageDir + '/files/' + font + '-latin-wght-normal.woff2', resolve(site, 'resume', font + '.woff2'));
+  await cp(packageDir + '/LICENSE', resolve(site, 'resume', font + '-LICENSE.txt'));
+}
+
+const publicLinks = [
+  'https://caspel.dev/',
+  'https://github.com/caspel26',
+  'https://www.linkedin.com/in/giuseppe-casillo-3737b128b',
+];
+const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.pdf': 'application/pdf', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 const server = createServer((request, response) => {
   const { pathname } = new URL(request.url, 'http://localhost');
   const path = resolve(site, '.' + (pathname === '/' ? '/index.html' : pathname));
@@ -44,29 +56,63 @@ function assertPublic(text, label) {
 
 async function generate(page, locale) {
   const source = 'resume/' + locale + '.html';
-  assertPublic(await readFile(resolve(site, source), 'utf8'), source);
-  await page.goto(url + '/' + source);
+  const html = await readFile(resolve(site, source), 'utf8');
+  // Vector path coordinates are numeric and can resemble phone numbers.
+  assertPublic(html.replace(/<path\b[^>]*>/gi, tag => tag.replace(/\bd="[Mm][0-9A-Za-z.,+\s-]*"/g, '')), source);
   await page.emulateMedia({ media: 'print', colorScheme: 'light' });
+  await page.goto(url + '/' + source);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  assert.deepEqual(await page.evaluate(() => [...document.fonts].map(font => [font.family, font.status])), [
+    ['Inter', 'loaded'], ['JetBrains Mono', 'loaded'],
+  ]);
   assert.equal(await page.locator('html').getAttribute('lang'), locale);
-  assert.equal(await page.locator('img, svg, picture, video, canvas, object, iframe, embed, script, form, [src], [srcset]').count(), 0);
-  assert.deepEqual(await page.locator('[href]').evaluateAll(nodes => nodes.map(node => node.getAttribute('href'))),
-    ['resume.css', 'https://caspel.dev/', 'https://github.com/caspel26']);
-  const expected = decode(await page.locator('body').innerText());
-  assertPublic(expected, source);
+  assert.equal(await page.locator('img, picture, video, canvas, object, iframe, embed, script, form, image, foreignObject, use, [src], [srcset], [xlink\\:href]').count(), 0);
+  assert.equal(await page.locator('svg').count(), publicLinks.length);
+  assert.equal(await page.locator('.contacts a > svg[aria-hidden="true"] > path').count(), publicLinks.length);
+  assert.equal(await page.locator('svg :not(path, circle, ellipse, rect)').count(), 0, 'Icons must be inline vector shapes');
+  assert.deepEqual(await page.locator('[href]').evaluateAll(nodes => nodes.map(node => node.href ?? node.getAttribute('href'))),
+    [url + '/resume/resume.css', ...publicLinks, ...publicLinks.slice(0, 2)]);
+  const pages = page.locator('.page');
+  assert.equal(await pages.count(), 2);
+  const expectedPages = [];
+  for (const sheet of await pages.all()) {
+    assert.ok(await sheet.evaluate(element => {
+      const content = element.querySelector('.content section:last-child').getBoundingClientRect();
+      const footer = element.querySelector('.footer').getBoundingClientRect();
+      const sheet = element.getBoundingClientRect();
+      return content.bottom <= footer.top && footer.bottom <= sheet.bottom
+        && element.scrollWidth <= Math.ceil(sheet.width);
+    }), 'Content and footer fit on the A4 sheet');
+    expectedPages.push(decode(await sheet.innerText()));
+  }
+  assertPublic(expectedPages.join(' '), source);
   const pdf = resolve(site, 'resume/giuseppe-casillo-' + locale + '.pdf');
   await page.pdf({ path: pdf, preferCSSPageSize: true, printBackground: true, tagged: true });
-  const info = poppler('pdfinfo', [pdf]);
-  assert.match(info, /^Pages:\s+1$/m);
-  assert.match(info, /^Page size:.*\(A4\)$/m);
-  const extracted = decode(poppler('pdftotext', ['-nopgbrk', pdf, '-']));
-  const raw = decode(poppler('pdftotext', ['-raw', '-nopgbrk', pdf, '-']));
-  assert.ok(extracted.length > 700, 'Résumé text is extractable');
-  // Raw extraction preserves line-end hyphens but may omit spaces inside lines.
-  assert.equal(raw.replaceAll(' ', ''), expected.replaceAll(' ', ''), 'PDF text matches the complete HTML text');
-  assertPublic(extracted, pdf);
+  const info = poppler('pdfinfo', ['-f', '1', '-l', '2', pdf]);
+  assert.match(info, /^Pages:\s+2$/m);
+  assert.deepEqual([...info.matchAll(/^Page\s+(\d+) size:.*\(A4\)$/gm)].map(match => match[1]), ['1', '2']);
+  const annotations = poppler('pdfinfo', ['-url', pdf]);
+  const links = Array.from(annotations.matchAll(/^\s*(\d+)\s+Annotation\s+(\S+)$/gm), ([, sheet, link]) => [Number(sheet), link]);
+  assert.deepEqual(links, [
+    ...publicLinks.map(link => [1, link]), ...publicLinks.slice(0, 2).map(link => [2, link]),
+  ], 'PDF preserves the clickable public links on their expected pages');
+  const embeddedFonts = poppler('pdffonts', [pdf]);
+  for (const font of ['Inter', 'JetBrainsMono']) {
+    assert.match(embeddedFonts, new RegExp(font + '.*yes +yes +yes'), font + ' is embedded with Unicode mapping');
+  }
+  for (const [index, expected] of expectedPages.entries()) {
+    const sheet = String(index + 1);
+    const args = ['-f', sheet, '-l', sheet, '-nopgbrk', pdf, '-'];
+    const extracted = decode(poppler('pdftotext', args));
+    const raw = decode(poppler('pdftotext', ['-raw', ...args]));
+    assert.ok(extracted.length > 700, 'Résumé text is extractable on page ' + sheet);
+    // Raw extraction preserves line-end hyphens but may omit spaces inside lines.
+    assert.equal(raw.replaceAll(' ', ''), expected.replaceAll(' ', ''), 'PDF text matches HTML on page ' + sheet);
+    assertPublic(extracted, pdf + ' page ' + sheet);
+  }
   assertPublic(info, 'PDF metadata');
   assert.equal(poppler('pdfimages', ['-list', pdf]).trim().split('\n').length, 2, 'PDF contains no raster images');
-  console.log(locale + ': one A4 page, complete extractable text and privacy checks passed');
+  console.log(locale + ': two A4 pages, embedded fonts, clickable links, extractable text and privacy checks passed');
 }
 
 async function checkDownload(page) {
@@ -99,7 +145,8 @@ try {
   await document.route(requestUrl => requestUrl.origin !== url, route => route.abort());
   const css = await readFile(resolve(site, 'resume/resume.css'), 'utf8');
   assertPublic(css, 'résumé stylesheet');
-  assert.doesNotMatch(css, /url\s*\(|@import/i, 'Résumé stylesheet must not load other resources');
+  const cssWithoutFonts = css.replace(/url\(\"?(?:inter|jetbrains-mono)\.woff2\"?\)/g, '');
+  assert.doesNotMatch(cssWithoutFonts, /url\s*\(|@import/i, 'Résumé stylesheet can only load the local fonts');
   for (const locale of ['en', 'it']) await generate(document, locale);
   await document.close();
   for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [375, 'light'], [375, 'dark']]) {
