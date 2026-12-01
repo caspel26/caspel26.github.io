@@ -1,0 +1,11 @@
+{
+  "name": "public-resume",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "verify": "node scripts/verify-resume.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1"
+  }
+}
